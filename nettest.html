@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14172b">
+<title>Game2 2인 연결 테스트</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: #14172b; color: #eef1ff; font-family: -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  body { padding: max(12px, env(safe-area-inset-top)) 14px 14px; max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 4px 0 12px; }
+  h1 small { font-size: 13px; color: #8e95c2; font-weight: normal; }
+  button { font: inherit; font-size: 18px; border: 0; border-radius: 14px; padding: 14px 20px; cursor: pointer; color: #fff; background: #4d5bd6; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.ghost { background: #2a2f52; font-size: 15px; padding: 10px 16px; }
+  .lobby { display: grid; gap: 14px; max-width: 520px; }
+  .lobby .big { font-size: 22px; padding: 20px; background: #2e9d63; }
+  .join { display: flex; gap: 10px; }
+  .join input { flex: 1; min-width: 0; font-size: 28px; letter-spacing: 8px; text-align: center; text-transform: uppercase; border-radius: 14px; border: 2px solid #3a4170; background: #0d1020; color: #fff; padding: 10px; }
+  .help { color: #a6acd6; font-size: 15px; line-height: 1.6; margin: 0; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 10px; }
+  .code { font-size: 15px; color: #a6acd6; }
+  .code b { font-size: 34px; letter-spacing: 6px; color: #ffd84d; vertical-align: middle; margin-left: 6px; }
+  .score { font-size: 24px; font-weight: bold; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 16px; font-size: 15px; margin-bottom: 10px; background: #1c2040; border-radius: 12px; padding: 10px 14px; }
+  .grid span { font-weight: bold; }
+  #status { font-size: 17px; font-weight: bold; margin: 0 0 10px; }
+  canvas { display: block; margin: 0 auto; border-radius: 16px; touch-action: none; background: #0d1020; }
+  .hint { text-align: center; color: #8e95c2; font-size: 14px; margin: 8px 0; }
+  details { margin-top: 14px; color: #8e95c2; font-size: 13px; }
+  pre { white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto; background: #0d1020; padding: 8px; border-radius: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>🎮 Game2 2인 연결 테스트 <small>PeerJS · WebRTC P2P</small></h1>
+
+<section id="lobby" class="lobby">
+  <button id="btnHost" class="big" disabled>🏠 방 만들기 (PC 권장)</button>
+  <div class="join">
+    <input id="codeIn" maxlength="4" placeholder="코드" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false">
+    <button id="btnJoin" disabled>🚪 참가하기</button>
+  </div>
+  <p class="help">
+    1) 한 기기(PC)에서 <b>방 만들기</b> → 화면에 코드 4자리가 나와요.<br>
+    2) 다른 기기(아이패드)에서 그 코드를 입력하고 <b>참가하기</b>.<br>
+    3) 연결되면 화면을 터치/드래그(PC는 방향키·WASD)해서 ⭐을 먼저 먹어 보세요.
+  </p>
+  <p id="libStatus" class="help">⏳ 연결 라이브러리 불러오는 중…</p>
+</section>
+
+<section id="room" hidden>
+  <div class="bar">
+    <div class="code">방 코드<b id="roomCode">----</b></div>
+    <div class="score" id="score">🔵 나 0 : 0 상대 🔴</div>
+    <button id="btnLeave" class="ghost">나가기</button>
+  </div>
+  <p id="status"></p>
+  <div class="grid">
+    <div>이 기기: <span id="meDev">-</span></div>
+    <div>상대 기기: <span id="oppDev">-</span></div>
+    <div>연결 방식: <span id="ctype">-</span></div>
+    <div>왕복 지연: <span id="rtt">-</span></div>
+    <div>상대 위치 수신: <span id="rate">-</span></div>
+  </div>
+  <div id="fieldWrap"><canvas id="cv"></canvas></div>
+  <p class="hint">터치·드래그한 곳으로 내 공이 이동해요 · PC는 방향키/WASD도 가능</p>
+</section>
+
+<details>
+  <summary>기술 로그 (문제가 생기면 이 화면을 캡처해 주세요)</summary>
+  <pre id="log"></pre>
+</details>
+
+<script>
+(() => {
+  'use strict';
+  const PEERJS_URLS = [
+    'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',
+    'https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js'
+  ];
+  // The free public PeerJS server is shared by everyone, so prefix our room ids to avoid collisions.
+  const ID_PREFIX = 'game2-nettest-';
+  const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const ASPECT = 16 / 10;
+  const SPEED = 0.9;          // field-heights per second
+  const R_PLAYER = 0.06;
+  const R_COIN = 0.045;
+  const SEND_INTERVAL = 33;   // ~30 position updates per second
+  const KEEPALIVE = 250;
+  const JOIN_TIMEOUT = 15000;
+
+  const $ = (id) => document.getElementById(id);
+  const ui = {
+    lobby: $('lobby'), room: $('room'), btnHost: $('btnHost'), btnJoin: $('btnJoin'), codeIn: $('codeIn'),
+    libStatus: $('libStatus'), roomCode: $('roomCode'), score: $('score'), btnLeave: $('btnLeave'), status: $('status'),
+    meDev: $('meDev'), oppDev: $('oppDev'), ctype: $('ctype'), rtt: $('rtt'), rate: $('rate'), cv: $('cv'), log: $('log')
+  };
+  const ctx = ui.cv.getContext('2d');
+
+  let peer = null, conn = null, role = null, joinTimer = 0, statsTimer = 0, pingTimer = 0;
+  let me = { x: 0.25, y: 0.5 }, target = null;
+  let opp = { x: 0.75, y: 0.5, tx: 0.75, ty: 0.5, seen: false };
+  let coin = { x: 0.5, y: 0.5 }, score = [0, 0], flash = 0;
+  let rtts = [], recvCount = 0, rateT0 = performance.now();
+  let lastSend = 0, lastFrame = performance.now(), moved = true;
+  const keys = new Set();
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    ui.log.textContent = `[${t}] ${msg}\n` + ui.log.textContent.slice(0, 6000);
+  }
+  function setStatus(msg) { ui.status.textContent = msg; log(msg); }
+
+  function deviceName() {
+    const ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/Android/.test(ua)) return 'Android';
+    if (/Windows/.test(ua)) return 'Windows PC';
+    if (/Mac/.test(ua)) return 'Mac';
+    return '알 수 없음';
+  }
+
+  function randomCode() {
+    const a = new Uint32Array(4);
+    crypto.getRandomValues(a);
+    return Array.from(a, (v) => CODE_ALPHABET[v % CODE_ALPHABET.length]).join('');
+  }
+  function cleanCode(s) {
+    return (s || '').toUpperCase().split('').filter((c) => CODE_ALPHABET.includes(c)).join('').slice(0, 4);
+  }
+
+  function loadPeerJS() {
+    return PEERJS_URLS.reduce((p, url) => p.then((ok) => ok || new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = url;
+      s.onload = () => resolve(!!window.Peer);
+      s.onerror = () => { log('라이브러리 로드 실패: ' + url); resolve(false); };
+      document.head.appendChild(s);
+    })), Promise.resolve(!!window.Peer));
+  }
+
+  // ---------- connection ----------
+  function hostRoom(attempt = 0) {
+    const code = randomCode();
+    role = 'host';
+    showRoom(code);
+    setStatus('방 만드는 중…');
+    peer = new window.Peer(ID_PREFIX + code, { debug: 1 });
+    peer.on('open', () => setStatus('⏳ 상대를 기다리는 중… 아이패드에서 코드 ' + code + ' 입력'));
+    peer.on('connection', (c) => {
+      if (conn && conn.open) {
+        c.on('open', () => { c.send({ t: 'full' }); setTimeout(() => c.close(), 500); });
+        return;
+      }
+      attach(c);
+    });
+    peer.on('error', (e) => {
+      if (e.type === 'unavailable-id' && attempt < 5) { peer.destroy(); hostRoom(attempt + 1); return; }
+      onPeerError(e);
+    });
+    peer.on('disconnected', reconnectSignal);
+  }
+
+  function joinRoom(code) {
+    role = 'guest';
+    showRoom(code);
+    setStatus('신호 서버에 접속 중…');
+    peer = new window.Peer({ debug: 1 });
+    peer.on('open', () => {
+      setStatus('🔗 방 ' + code + '에 연결 중…');
+      attach(peer.connect(ID_PREFIX + code, { serialization: 'json', reliable: false }));
+      joinTimer = setTimeout(() => {
+        if (!conn || !conn.open) setStatus('❌ 연결 시간 초과 — 코드 확인 후 다시 시도 (기술 로그 확인)');
+      }, JOIN_TIMEOUT);
+    });
+    peer.on('error', (e) => {
+      if (e.type === 'peer-unavailable') setStatus('❌ 그런 방이 없어요 — 코드 ' + code + ' 를 확인해 주세요');
+      else onPeerError(e);
+    });
+    peer.on('disconnected', reconnectSignal);
+  }
+
+  function reconnectSignal() {
+    if (peer && !peer.destroyed) { log('신호 서버 끊김 → 재접속 시도'); try { peer.reconnect(); } catch (_) { /* ignore */ } }
+  }
+
+  function onPeerError(e) {
+    const map = {
+      'browser-incompatible': '이 브라우저는 WebRTC를 지원하지 않아요',
+      'network': '신호 서버에 연결할 수 없어요 (인터넷 확인)',
+      'server-error': '신호 서버 오류 (잠시 후 다시)',
+      'socket-error': '신호 서버 연결 오류',
+      'webrtc': 'P2P 연결 오류 (방화벽/네트워크)'
+    };
+    setStatus('❌ ' + (map[e.type] || '오류') + ' [' + e.type + ']');
+  }
+
+  function attach(c) {
+    conn = c;
+    c.on('iceStateChanged', (s) => {
+      log('ICE 상태: ' + s);
+      if (s === 'failed') setStatus('❌ P2P 연결 실패 — 방화벽/공유기 설정 때문일 수 있어요');
+    });
+    c.on('open', () => {
+      clearTimeout(joinTimer);
+      setStatus('✅ 연결됨! 터치/드래그해서 ⭐을 먼저 먹어 보세요');
+      c.send({ t: 'hello', dev: deviceName() });
+      if (role === 'host') { score = [0, 0]; placeCoin(); sendCoin(); }
+      rtts = []; recvCount = 0; rateT0 = performance.now(); moved = true;
+      clearInterval(pingTimer); clearInterval(statsTimer);
+      pingTimer = setInterval(() => send({ t: 'ping', s: performance.now() }), 500);
+      statsTimer = setInterval(detectConnType, 3000);
+      setTimeout(detectConnType, 800);
+    });
+    c.on('data', onData);
+    c.on('close', () => {
+      if (conn !== c) return;
+      conn = null; opp.seen = false;
+      clearInterval(pingTimer); clearInterval(statsTimer);
+      ui.oppDev.textContent = '-'; ui.ctype.textContent = '-'; ui.rtt.textContent = '-'; ui.rate.textContent = '-';
+      setStatus(role === 'host' ? '⚠️ 상대가 나갔어요 — 같은 코드로 다시 참가할 수 있어요' : '⚠️ 연결이 끊겼어요 — 나가기 후 다시 참가해 주세요');
+    });
+    c.on('error', (e) => log('연결 오류: ' + (e && e.message ? e.message : e)));
+  }
+
+  function send(msg) { if (conn && conn.open) { try { conn.send(msg); } catch (e) { log('전송 실패: ' + e.message); } } }
+
+  function onData(m) {
+    if (!m || typeof m !== 'object') return;
+    switch (m.t) {
+      case 'ping': send({ t: 'pong', s: m.s }); break;
+      case 'pong': addRtt(performance.now() - m.s); break;
+      case 'pos':
+        opp.tx = m.x; opp.ty = m.y;
+        if (!opp.seen) { opp.x = m.x; opp.y = m.y; opp.seen = true; }
+        recvCount++;
+        break;
+      case 'coin':
+        if (role === 'guest') {
+          if (m.s[0] + m.s[1] > score[0] + score[1]) flash = 1;
+          coin = { x: m.x, y: m.y }; score = m.s;
+        }
+        break;
+      case 'hello': ui.oppDev.textContent = String(m.dev).slice(0, 20); break;
+      case 'full': setStatus('❌ 방이 꽉 찼어요 (2명까지)'); break;
+    }
+  }
+
+  function addRtt(ms) {
+    rtts.push(ms);
+    if (rtts.length > 20) rtts.shift();
+    const avg = rtts.reduce((a, b) => a + b, 0) / rtts.length;
+    const grade = avg < 30 ? '🟢 아주 좋음' : avg < 80 ? '🟢 좋음' : avg < 150 ? '🟡 보통' : '🔴 느림';
+    ui.rtt.textContent = `${Math.round(ms)}ms (평균 ${Math.round(avg)}, 최대 ${Math.round(Math.max(...rtts))}) ${grade}`;
+  }
+
+  async function detectConnType() {
+    const pc = conn && conn.peerConnection;
+    if (!pc) return;
+    try {
+      const stats = await pc.getStats();
+      let pair = null;
+      stats.forEach((r) => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+      if (!pair) stats.forEach((r) => { if (!pair && r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) pair = r; });
+      if (!pair) { ui.ctype.textContent = '확인 중…'; return; }
+      const types = [stats.get(pair.localCandidateId), stats.get(pair.remoteCandidateId)].map((c) => (c && c.candidateType) || '?');
+      let label;
+      if (types.includes('relay')) label = '🟠 중계 서버 경유(TURN)';
+      else if (types.every((t) => t === 'host')) label = '🟢 직접 연결(같은 네트워크)';
+      else label = '🟢 직접 연결(P2P)';
+      ui.ctype.textContent = `${label} [${types.join('/')}]`;
+    } catch (e) { log('getStats 실패: ' + e.message); }
+  }
+
+  // ---------- game (host decides who got the star) ----------
+  function dist(a, b) { return Math.hypot((a.x - b.x) * ASPECT, a.y - b.y); }
+  function placeCoin() {
+    for (let i = 0; i < 20; i++) {
+      coin = { x: 0.08 + Math.random() * 0.84, y: 0.1 + Math.random() * 0.8 };
+      if (dist(coin, me) > 0.35 && (!opp.seen || dist(coin, { x: opp.tx, y: opp.ty }) > 0.35)) break;
+    }
+  }
+  function sendCoin() { send({ t: 'coin', x: coin.x, y: coin.y, s: score }); }
+
+  function hostJudge() {
+    if (role !== 'host' || !conn || !conn.open) return;
+    const reach = R_PLAYER + R_COIN;
+    let winner = -1;
+    if (dist(me, coin) < reach) winner = 0;
+    else if (opp.seen && dist({ x: opp.tx, y: opp.ty }, coin) < reach) winner = 1;
+    if (winner >= 0) { score = [score[0] + (winner === 0), score[1] + (winner === 1)]; flash = 1; placeCoin(); sendCoin(); }
+  }
+
+  function moveMe(dt) {
+    let dx = 0, dy = 0;
+    if (keys.has('ArrowLeft') || keys.has('KeyA')) dx -= 1;
+    if (keys.has('ArrowRight') || keys.has('KeyD')) dx += 1;
+    if (keys.has('ArrowUp') || keys.has('KeyW')) dy -= 1;
+    if (keys.has('ArrowDown') || keys.has('KeyS')) dy += 1;
+    if (dx || dy) {
+      target = null;
+      const l = Math.hypot(dx, dy);
+      me.x += (dx / l) * SPEED * dt / ASPECT;
+      me.y += (dy / l) * SPEED * dt;
+      moved = true;
+    } else if (target) {
+      const ddx = (target.x - me.x) * ASPECT, ddy = target.y - me.y, d = Math.hypot(ddx, ddy);
+      if (d > 0.002) {
+        const step = Math.min(d, SPEED * dt);
+        me.x += (ddx / d) * step / ASPECT;
+        me.y += (ddy / d) * step;
+        moved = true;
+      }
+    }
+    me.x = Math.min(1 - R_PLAYER / ASPECT, Math.max(R_PLAYER / ASPECT, me.x));
+    me.y = Math.min(1 - R_PLAYER, Math.max(R_PLAYER, me.y));
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastFrame) / 1000);
+    lastFrame = now;
+    if (!ui.room.hidden) {
+      moveMe(dt);
+      // Small tolerance so frame-timing jitter doesn't halve the send rate (e.g. 30fps devices).
+      if (conn && conn.open && ((moved && now - lastSend >= SEND_INTERVAL - 5) || now - lastSend >= KEEPALIVE)) {
+        send({ t: 'pos', x: +me.x.toFixed(4), y: +me.y.toFixed(4) });
+        lastSend = now; moved = false;
+      }
+      const k = Math.min(1, dt * 15);
+      opp.x += (opp.tx - opp.x) * k;
+      opp.y += (opp.ty - opp.y) * k;
+      hostJudge();
+      if (now - rateT0 >= 1000) {
+        if (conn && conn.open) ui.rate.textContent = `${Math.round(recvCount * 1000 / (now - rateT0))}회/초`;
+        recvCount = 0; rateT0 = now;
+      }
+      flash = Math.max(0, flash - dt * 2);
+      draw();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- drawing ----------
+  function resize() {
+    if (ui.room.hidden) return;
+    const dpr = window.devicePixelRatio || 1;
+    const maxW = ui.cv.parentElement.clientWidth;
+    const maxH = Math.max(180, window.innerHeight - ui.cv.parentElement.getBoundingClientRect().top - 50);
+    const w = Math.floor(Math.min(maxW, maxH * ASPECT));
+    const h = Math.floor(w / ASPECT);
+    ui.cv.style.width = w + 'px';
+    ui.cv.style.height = h + 'px';
+    ui.cv.width = Math.round(w * dpr);
+    ui.cv.height = Math.round(h * dpr);
+  }
+
+  function draw() {
+    const W = ui.cv.width, H = ui.cv.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = '#1f2547';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 16; i++) { ctx.beginPath(); ctx.moveTo((W * i) / 16, 0); ctx.lineTo((W * i) / 16, H); ctx.stroke(); }
+    for (let i = 1; i < 10; i++) { ctx.beginPath(); ctx.moveTo(0, (H * i) / 10); ctx.lineTo(W, (H * i) / 10); ctx.stroke(); }
+    if (flash > 0) { ctx.fillStyle = `rgba(255,216,77,${flash * 0.18})`; ctx.fillRect(0, 0, W, H); }
+
+    const connected = conn && conn.open;
+    if (connected) {
+      ctx.font = `${Math.round(R_COIN * H * 2.2)}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('⭐', coin.x * W, coin.y * H);
+    }
+    const myColor = role === 'host' ? '#4da3ff' : '#ff5d73';
+    const oppColor = role === 'host' ? '#ff5d73' : '#4da3ff';
+    if (connected && opp.seen) drawBall(opp.x, opp.y, oppColor, '상대', W, H);
+    drawBall(me.x, me.y, myColor, '나', W, H);
+
+    const myScore = role === 'host' ? score[0] : score[1];
+    const oppScore = role === 'host' ? score[1] : score[0];
+    const myIcon = role === 'host' ? '🔵' : '🔴', oppIcon = role === 'host' ? '🔴' : '🔵';
+    const text = `${myIcon} 나 ${myScore} : ${oppScore} 상대 ${oppIcon}`;
+    if (ui.score.textContent !== text) ui.score.textContent = text;
+  }
+
+  function drawBall(x, y, color, label, W, H) {
+    const r = R_PLAYER * H;
+    ctx.beginPath(); ctx.arc(x * W, y * H, r, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.lineWidth = Math.max(2, r * 0.12); ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${Math.round(r * 0.7)}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x * W, y * H);
+  }
+
+  // ---------- UI ----------
+  function showRoom(code) {
+    ui.roomCode.textContent = code;
+    ui.meDev.textContent = deviceName() + (role === 'host' ? ' (방장 🔵)' : ' (참가 🔴)');
+    me = role === 'host' ? { x: 0.25, y: 0.5 } : { x: 0.75, y: 0.5 };
+    opp = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5, seen: false };
+    target = null; score = [0, 0];
+    ui.lobby.hidden = true; ui.room.hidden = false;
+    requestAnimationFrame(resize);
+  }
+
+  function leave() {
+    clearTimeout(joinTimer); clearInterval(pingTimer); clearInterval(statsTimer);
+    const p = peer;
+    conn = null; peer = null; role = null;
+    if (p) p.destroy();
+    ui.room.hidden = true; ui.lobby.hidden = false;
+    ui.oppDev.textContent = '-'; ui.ctype.textContent = '-'; ui.rtt.textContent = '-'; ui.rate.textContent = '-';
+    log('방에서 나감');
+  }
+
+  function canvasPos(e) {
+    const r = ui.cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  }
+  let pointerDown = false;
+  ui.cv.addEventListener('pointerdown', (e) => { pointerDown = true; ui.cv.setPointerCapture(e.pointerId); target = canvasPos(e); e.preventDefault(); });
+  ui.cv.addEventListener('pointermove', (e) => { if (pointerDown) target = canvasPos(e); });
+  ui.cv.addEventListener('pointerup', () => { pointerDown = false; });
+  ui.cv.addEventListener('pointercancel', () => { pointerDown = false; });
+  window.addEventListener('keydown', (e) => {
+    if (ui.room.hidden || e.target === ui.codeIn) return;
+    if (/^(Arrow|Key[WASD]$)/.test(e.code)) { keys.add(e.code); e.preventDefault(); }
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('blur', () => keys.clear());
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 300));
+  window.addEventListener('pagehide', () => { if (peer) peer.destroy(); });
+
+  ui.codeIn.addEventListener('input', () => { ui.codeIn.value = cleanCode(ui.codeIn.value); });
+  ui.codeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') ui.btnJoin.click(); });
+  ui.btnHost.addEventListener('click', () => hostRoom());
+  ui.btnJoin.addEventListener('click', () => {
+    const code = cleanCode(ui.codeIn.value);
+    if (code.length !== 4) { ui.codeIn.focus(); return; }
+    joinRoom(code);
+  });
+  ui.btnLeave.addEventListener('click', leave);
+
+  log('기기: ' + deviceName() + ' / ' + navigator.userAgent);
+  requestAnimationFrame(frame);
+  loadPeerJS().then((ok) => {
+    if (!ok) { ui.libStatus.textContent = '❌ 연결 라이브러리를 불러오지 못했어요 — 인터넷 연결을 확인해 주세요'; return; }
+    ui.libStatus.textContent = '✅ 준비 완료';
+    ui.btnHost.disabled = false; ui.btnJoin.disabled = false;
+    const q = cleanCode(new URLSearchParams(location.search).get('room'));
+    if (q.length === 4) { ui.codeIn.value = q; joinRoom(q); }
+  });
+})();
+</script>
+</body>
+</html>
